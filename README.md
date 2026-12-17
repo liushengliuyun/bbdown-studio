@@ -18,7 +18,7 @@ Rust（Tauri 2）后端 + React / TypeScript 前端，安装包内置 `BBDown.ex
 
 ## 安装
 
-前往 [Releases](../../releases) 下载最新的 `BBDown-Studio_*_x64-setup.exe` 安装包，双击安装即可（当前用户安装，无需管理员权限）。
+前往 [Releases](../../releases) 下载最新的 `BBDown.Studio_<版本>_x64-setup.exe` 安装包，双击安装即可（当前用户安装，无需管理员权限）。
 
 ## 使用
 
