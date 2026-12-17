@@ -4,6 +4,7 @@ import {
   Download,
   History as HistoryIcon,
   Settings as SettingsIcon,
+  User,
   Video,
 } from "lucide-react";
 import {
@@ -11,6 +12,7 @@ import {
   DEFAULT_DFNS,
   type AppInfo,
   type HistoryEntry,
+  type LoginStatus,
   type Settings,
   type TaskDonePayload,
   type TaskLogPayload,
@@ -69,11 +71,30 @@ export default function App() {
   const [toast, setToast] = useState("");
   const toastTimer = useRef<number | undefined>(undefined);
   const metaRef = useRef<Record<string, TaskMeta>>({});
+  const [loginStatus, setLoginStatus] = useState<LoginStatus | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setToast(""), 2400);
+  }, []);
+
+  const refreshLogin = useCallback(async (cookie?: string): Promise<LoginStatus | null> => {
+    try {
+      const st = await api.checkLogin(cookie);
+      setLoginStatus(st);
+      return st;
+    } catch (e) {
+      setLoginStatus({
+        loggedIn: false,
+        username: "",
+        mid: 0,
+        avatar: "",
+        vip: false,
+        message: errMsg(e),
+      });
+      return null;
+    }
   }, []);
 
   // Initial load
@@ -93,6 +114,7 @@ export default function App() {
         setOutputDir(s.outputDir);
         setQuality(s.defaultDfn || "");
         setEncoding(s.defaultEncoding || "avc,hevc,av1");
+        void refreshLogin(s.cookie);
       } catch (e) {
         if (alive) showToast(`初始化失败：${errMsg(e)}`);
       }
@@ -100,7 +122,7 @@ export default function App() {
     return () => {
       alive = false;
     };
-  }, [showToast]);
+  }, [showToast, refreshLogin]);
 
   // Theme
   useEffect(() => {
@@ -318,6 +340,15 @@ export default function App() {
     setOutputDir(next.outputDir);
     setQuality(next.defaultDfn || "");
     setEncoding(next.defaultEncoding || "avc,hevc,av1");
+    void refreshLogin(next.cookie);
+  };
+
+  const handleLoginSuccess = (login: LoginStatus, next: Settings) => {
+    setLoginStatus(login);
+    setSettings(next);
+    setOutputDir(next.outputDir);
+    setQuality(next.defaultDfn || "");
+    setEncoding(next.defaultEncoding || "avc,hevc,av1");
   };
 
   const handleRefreshInfo = async () => {
@@ -380,6 +411,47 @@ export default function App() {
           </button>
         </nav>
 
+        <button
+          className="login-card"
+          onClick={() => setView("settings")}
+          title="查看账号登录状态"
+        >
+          {loginStatus?.loggedIn && loginStatus.avatar ? (
+            <img
+              className="login-avatar"
+              src={loginStatus.avatar}
+              alt=""
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <div className={`login-avatar fallback ${loginStatus?.loggedIn ? "in" : ""}`}>
+              <User size={15} />
+            </div>
+          )}
+          <div className="login-meta">
+            <div className="login-name">
+              {loginStatus === null
+                ? "检查登录状态…"
+                : loginStatus.loggedIn
+                  ? loginStatus.username
+                  : "未登录（游客）"}
+            </div>
+            <div className="login-sub">
+              {loginStatus === null
+                ? "正在查询…"
+                : loginStatus.loggedIn
+                  ? loginStatus.vip
+                    ? "大会员 · 已登录"
+                    : "B站账号 · 已登录"
+                  : loginStatus.message.startsWith("无法连接") ||
+                      loginStatus.message.startsWith("Bilibili")
+                    ? loginStatus.message
+                    : "清晰度最高约 480P"}
+            </div>
+          </div>
+          <span className={`login-dot ${loginStatus?.loggedIn ? "on" : ""}`} />
+        </button>
+
         <div className="sidebar-foot">
           <div className="tool-status">
             <span className={`status-dot ${appInfo?.bbdownPath ? "ok" : "warn"}`} />
@@ -431,8 +503,11 @@ export default function App() {
             <SettingsView
               settings={settings}
               appInfo={appInfo}
+              loginStatus={loginStatus}
               onSave={handleSaveSettings}
               onRefreshInfo={handleRefreshInfo}
+              onRefreshLogin={refreshLogin}
+              onLoginSuccess={handleLoginSuccess}
               onToast={showToast}
             />
           )}

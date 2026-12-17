@@ -176,6 +176,317 @@ fn kill_pid(pid: u32) {
     let _ = cmd.output();
 }
 
+fn write_settings_file(app: &AppHandle, settings: &Settings) -> Result<(), String> {
+    let dir = config_dir(app);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let txt = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    fs::write(dir.join("settings.json"), txt).map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Bilibili login (QR login + login status)
+// ---------------------------------------------------------------------------
+
+const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+const COOKIE_KEYS: [&str; 6] = [
+    "SESSDATA",
+    "bili_jct",
+    "DedeUserID",
+    "DedeUserID__ckMd5",
+    "sid",
+    "buvid3",
+];
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct LoginStatus {
+    logged_in: bool,
+    username: String,
+    mid: u64,
+    avatar: String,
+    vip: bool,
+    message: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QrLoginInfo {
+    key: String,
+    image: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QrPollResult {
+    state: String,
+    message: String,
+    login: Option<LoginStatus>,
+}
+
+fn guest_status(message: impl Into<String>) -> LoginStatus {
+    LoginStatus {
+        logged_in: false,
+        username: String::new(),
+        mid: 0,
+        avatar: String::new(),
+        vip: false,
+        message: message.into(),
+    }
+}
+
+#[allow(deprecated)]
+fn build_http_client() -> Result<reqwest::Client, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("初始化 TLS 失败：{e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    reqwest::Client::builder()
+        .use_preconfigured_tls(tls)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("初始化网络客户端失败：{e}"))
+}
+
+fn header_safe(value: &str) -> String {
+    value.replace(['\r', '\n'], " ").trim().to_string()
+}
+
+async fn fetch_login_status(cookie: &str) -> LoginStatus {
+    let cookie = cookie.trim();
+    if cookie.is_empty() {
+        return guest_status("未登录（游客模式）");
+    }
+    let client = match build_http_client() {
+        Ok(c) => c,
+        Err(e) => return guest_status(e),
+    };
+    let resp = client
+        .get("https://api.bilibili.com/x/web-interface/nav")
+        .header("Cookie", header_safe(cookie))
+        .header("User-Agent", UA)
+        .header("Referer", "https://www.bilibili.com/")
+        .send()
+        .await;
+    match resp {
+        Ok(r) => {
+            let text = r.text().await.unwrap_or_default();
+            let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
+            let data = v.get("data").cloned().unwrap_or(Value::Null);
+            let is_login = data
+                .get("isLogin")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            if code == 0 && is_login {
+                LoginStatus {
+                    logged_in: true,
+                    username: data
+                        .get("uname")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("已登录")
+                        .to_string(),
+                    mid: data.get("mid").and_then(|x| x.as_u64()).unwrap_or(0),
+                    avatar: data
+                        .get("face")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                    vip: data
+                        .get("vipStatus")
+                        .and_then(|x| x.as_i64())
+                        .unwrap_or(0)
+                        == 1,
+                    message: "已登录".into(),
+                }
+            } else if code == -101 || code == -102 || !is_login {
+                guest_status("Cookie 未登录或已失效")
+            } else {
+                guest_status(format!("Bilibili 返回异常（code {code}）"))
+            }
+        }
+        Err(e) => guest_status(format!("无法连接 Bilibili：{e}")),
+    }
+}
+
+#[tauri::command]
+async fn check_login(
+    state: State<'_, AppState>,
+    cookie: Option<String>,
+) -> Result<LoginStatus, String> {
+    let c = cookie.unwrap_or_else(|| state.settings.lock().unwrap().cookie.clone());
+    Ok(fetch_login_status(&c).await)
+}
+
+#[tauri::command]
+async fn start_qr_login() -> Result<QrLoginInfo, String> {
+    let client = build_http_client()?;
+    let resp = client
+        .get("https://passport.bilibili.com/x/passport-login/web/qrcode/generate")
+        .header("User-Agent", UA)
+        .header("Referer", "https://www.bilibili.com/")
+        .send()
+        .await
+        .map_err(|e| format!("获取登录二维码失败：{e}"))?;
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析登录二维码接口失败：{e}"))?;
+    let code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
+    if code != 0 {
+        let msg = v
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("未知错误");
+        return Err(format!("获取登录二维码失败：{msg}"));
+    }
+    let data = v.get("data").ok_or("登录接口未返回二维码数据")?;
+    let url = data
+        .get("url")
+        .and_then(|x| x.as_str())
+        .ok_or("登录接口未返回二维码链接")?
+        .to_string();
+    let key = data
+        .get("qrcode_key")
+        .and_then(|x| x.as_str())
+        .ok_or("登录接口未返回二维码 key")?
+        .to_string();
+
+    let qr = qrcode::QrCode::with_error_correction_level(url.as_bytes(), qrcode::EcLevel::M)
+        .map_err(|e| format!("生成二维码失败：{e}"))?;
+    let svg = qr
+        .render::<qrcode::render::svg::Color>()
+        .min_dimensions(280, 280)
+        .quiet_zone(true)
+        .dark_color(qrcode::render::svg::Color("#111827"))
+        .light_color(qrcode::render::svg::Color("#ffffff"))
+        .build();
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
+    Ok(QrLoginInfo {
+        key,
+        image: format!("data:image/svg+xml;base64,{b64}"),
+    })
+}
+
+fn cookie_from_login_response(headers: &reqwest::header::HeaderMap, url: &str) -> String {
+    let mut map: HashMap<String, String> = HashMap::new();
+    for hv in headers.get_all("set-cookie").iter() {
+        if let Ok(s) = hv.to_str() {
+            let first = s.split(';').next().unwrap_or("");
+            if let Some((k, v)) = first.split_once('=') {
+                let k = k.trim();
+                let v = v.trim();
+                if COOKIE_KEYS.contains(&k) && !v.is_empty() {
+                    map.insert(k.to_string(), v.to_string());
+                }
+            }
+        }
+    }
+    // Some fields also appear in the redirect URL query; use them as a fallback.
+    if let Ok(parsed) = reqwest::Url::parse(url) {
+        for (k, v) in parsed.query_pairs() {
+            let k = k.to_string();
+            if COOKIE_KEYS.contains(&k.as_str()) && !map.contains_key(&k) && !v.is_empty() {
+                map.insert(k, v.to_string());
+            }
+        }
+    }
+    ["SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid"]
+        .iter()
+        .filter_map(|k| map.get(*k).map(|v| format!("{k}={v}")))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+#[tauri::command]
+async fn poll_qr_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    key: String,
+) -> Result<QrPollResult, String> {
+    let client = build_http_client()?;
+    let mut poll_url = reqwest::Url::parse(
+        "https://passport.bilibili.com/x/passport-login/web/qrcode/poll",
+    )
+    .map_err(|e| e.to_string())?;
+    poll_url.query_pairs_mut().append_pair("qrcode_key", &key);
+    let resp = client
+        .get(poll_url)
+        .header("User-Agent", UA)
+        .header("Referer", "https://www.bilibili.com/")
+        .send()
+        .await
+        .map_err(|e| format!("查询扫码状态失败：{e}"))?;
+    let headers = resp.headers().clone();
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析扫码结果失败：{e}"))?;
+    let code = v.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
+    if code != 0 {
+        let msg = v
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("未知错误");
+        return Ok(QrPollResult {
+            state: "error".into(),
+            message: format!("扫码接口异常：{msg}"),
+            login: None,
+        });
+    }
+    let data = v.get("data").cloned().unwrap_or(Value::Null);
+    let sc = data.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
+    match sc {
+        0 => {
+            let url = data.get("url").and_then(|x| x.as_str()).unwrap_or("");
+            let cookie = cookie_from_login_response(&headers, url);
+            if !cookie.contains("SESSDATA=") {
+                return Ok(QrPollResult {
+                    state: "error".into(),
+                    message: "登录成功但未获取到 SESSDATA，请改用导入 BBDown.data 方式".into(),
+                    login: None,
+                });
+            }
+            let login = fetch_login_status(&cookie).await;
+            {
+                let mut s = state.settings.lock().unwrap();
+                s.cookie = cookie;
+                let _ = write_settings_file(&app, &s);
+            }
+            Ok(QrPollResult {
+                state: "confirmed".into(),
+                message: format!("登录成功：{}", login.username),
+                login: Some(login),
+            })
+        }
+        86101 => Ok(QrPollResult {
+            state: "waiting".into(),
+            message: "等待扫码…".into(),
+            login: None,
+        }),
+        86090 => Ok(QrPollResult {
+            state: "scanned".into(),
+            message: "已扫码，请在手机上确认登录".into(),
+            login: None,
+        }),
+        86038 => Ok(QrPollResult {
+            state: "expired".into(),
+            message: "二维码已失效，请点击刷新".into(),
+            login: None,
+        }),
+        _ => Ok(QrPollResult {
+            state: "error".into(),
+            message: format!("扫码状态异常（{sc}）"),
+            login: None,
+        }),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Data types
 // ---------------------------------------------------------------------------
@@ -261,10 +572,7 @@ fn get_settings(state: State<'_, AppState>) -> Settings {
 
 #[tauri::command]
 fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
-    let dir = config_dir(&app);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let txt = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    fs::write(dir.join("settings.json"), txt).map_err(|e| e.to_string())?;
+    write_settings_file(&app, &settings)?;
     *state.settings.lock().unwrap() = settings;
     Ok(())
 }
@@ -866,6 +1174,9 @@ pub fn run() {
             read_cookie_file,
             load_history,
             save_history,
+            check_login,
+            start_qr_login,
+            poll_qr_login,
         ])
         .build(tauri::generate_context!())
         .expect("error while building BBDown Studio")

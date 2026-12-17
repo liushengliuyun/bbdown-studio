@@ -5,9 +5,11 @@ import {
   FolderOpen,
   Info,
   Moon,
+  QrCode,
   RefreshCw,
   Save,
   Sun,
+  User,
   Wrench,
 } from "lucide-react";
 import {
@@ -15,28 +17,38 @@ import {
   DEFAULT_DFNS,
   ENCODING_OPTIONS,
   type AppInfo,
+  type LoginStatus,
   type Settings,
 } from "../api";
 import { errMsg } from "../types";
+import QrLoginModal from "../components/QrLoginModal";
 
 type Props = {
   settings: Settings;
   appInfo: AppInfo | null;
+  loginStatus: LoginStatus | null;
   onSave: (next: Settings) => Promise<void>;
   onRefreshInfo: () => Promise<void>;
+  onRefreshLogin: (cookie?: string) => Promise<LoginStatus | null>;
+  onLoginSuccess: (login: LoginStatus, next: Settings) => void;
   onToast: (msg: string) => void;
 };
 
 export default function SettingsView({
   settings,
   appInfo,
+  loginStatus,
   onSave,
   onRefreshInfo,
+  onRefreshLogin,
+  onLoginSuccess,
   onToast,
 }: Props) {
   const [draft, setDraft] = useState<Settings>(settings);
   const [saving, setSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [checkingLogin, setCheckingLogin] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
 
   useEffect(() => {
     setDraft(settings);
@@ -97,6 +109,28 @@ export default function SettingsView({
     } finally {
       setRefreshing(false);
     }
+  };
+
+  const handleCheckLogin = async () => {
+    setCheckingLogin(true);
+    try {
+      const st = await onRefreshLogin(draft.cookie);
+      if (st?.loggedIn) onToast(`已登录：${st.username}`);
+      else if (st) onToast(st.message);
+    } finally {
+      setCheckingLogin(false);
+    }
+  };
+
+  const handleQrConfirmed = async (login: LoginStatus) => {
+    try {
+      const next = await api.getSettings();
+      onLoginSuccess(login, next);
+    } catch (e) {
+      onToast(`登录成功，但读取设置失败：${errMsg(e)}`);
+      return;
+    }
+    onToast(`登录成功：${login.username}`);
   };
 
   const dfnValues = draft.defaultDfn && !DEFAULT_DFNS.includes(draft.defaultDfn)
@@ -180,31 +214,95 @@ export default function SettingsView({
       </section>
 
       <section className="card settings-card">
-        <div className="card-title">
-          <Cookie size={18} /> 账号 Cookie
+        <div className="card-title-row">
+          <div className="card-title">
+            <Cookie size={18} /> 账号 Cookie
+          </div>
+          <span className={`login-pill ${loginStatus?.loggedIn ? "on" : ""}`}>
+            <span className="pill-dot" />
+            {loginStatus === null ? "检查中…" : loginStatus.loggedIn ? "已登录" : "未登录"}
+          </span>
         </div>
-        <p className="card-desc">
-          用于访问需要登录或更高清晰度的视频内容。Cookie 仅保存在本机配置目录，不会上传到任何服务器。
-          如果本机已有 BBDown.data，可直接从文件导入。
-        </p>
-        <textarea
-          className="cookie-area"
-          value={draft.cookie}
-          onChange={(e) => patch({ cookie: e.target.value })}
-          placeholder="例如：SESSDATA=…; bili_jct=…; DedeUserID=…（留空则以游客身份解析与下载）"
-          rows={4}
-          spellCheck={false}
-        />
-        <div className="row-actions">
+
+        {loginStatus?.loggedIn ? (
+          <div className="profile-box">
+            {loginStatus.avatar ? (
+              <img
+                className="profile-avatar"
+                src={loginStatus.avatar}
+                alt=""
+                referrerPolicy="no-referrer"
+              />
+            ) : (
+              <div className="profile-avatar fallback">
+                <User size={22} />
+              </div>
+            )}
+            <div className="profile-meta">
+              <div className="profile-name">
+                {loginStatus.username}
+                {loginStatus.vip && <span className="vip-badge">大会员</span>}
+              </div>
+              <div className="profile-sub">
+                UID {loginStatus.mid} · 已登录，可获取更高清晰度
+                {loginStatus.vip ? "" : "（1080P 等）"}
+              </div>
+            </div>
+            <button
+              className="btn small ghost"
+              onClick={handleCheckLogin}
+              disabled={checkingLogin}
+            >
+              <RefreshCw size={14} className={checkingLogin ? "spin" : ""} /> 刷新状态
+            </button>
+          </div>
+        ) : (
+          <div className="login-empty">
+            <strong>
+              {loginStatus === null ? "正在检查登录状态…" : "当前未登录（游客模式）"}
+            </strong>
+            <span>
+              {loginStatus && !loginStatus.loggedIn
+                ? loginStatus.message
+                : "未登录时清晰度通常最高约 480P，登录后可获取 1080P 等更高清晰度。"}
+            </span>
+          </div>
+        )}
+
+        <div className="row-actions qr-actions">
+          <button className="btn primary" onClick={() => setQrOpen(true)}>
+            <QrCode size={16} /> 扫码登录
+          </button>
           <button className="btn ghost" onClick={importCookie}>
             <FolderOpen size={16} /> 从 BBDown.data 导入
           </button>
           {draft.cookie && (
-            <button className="btn ghost" onClick={() => patch({ cookie: "" })}>
+            <button
+              className="btn ghost"
+              onClick={() => {
+                patch({ cookie: "" });
+                onToast("已清空 Cookie，点击「保存设置」后生效");
+              }}
+            >
               清空 Cookie
             </button>
           )}
         </div>
+        <p className="card-desc cookie-desc">
+          扫码登录后会自动保存 Cookie；也可以导入本机 BBDown.data 或手动粘贴。Cookie
+          仅保存在本机配置目录，不会上传到任何服务器。
+        </p>
+        <label className="field cookie-field">
+          <span>手动编辑 Cookie（修改后点击底部「保存设置」）</span>
+          <textarea
+            className="cookie-area"
+            value={draft.cookie}
+            onChange={(e) => patch({ cookie: e.target.value })}
+            placeholder="例如：SESSDATA=…; bili_jct=…; DedeUserID=…（留空则以游客身份解析与下载）"
+            rows={4}
+            spellCheck={false}
+          />
+        </label>
       </section>
 
       <section className="card settings-card">
@@ -262,6 +360,10 @@ export default function SettingsView({
           <Save size={16} /> {saving ? "保存中…" : "保存设置"}
         </button>
       </div>
+
+      {qrOpen && (
+        <QrLoginModal onClose={() => setQrOpen(false)} onConfirmed={handleQrConfirmed} />
+      )}
     </div>
   );
 }

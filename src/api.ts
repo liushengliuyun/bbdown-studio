@@ -95,6 +95,26 @@ export type TaskLogPayload = {
   line: string;
 };
 
+export type LoginStatus = {
+  loggedIn: boolean;
+  username: string;
+  mid: number;
+  avatar: string;
+  vip: boolean;
+  message: string;
+};
+
+export type QrLoginInfo = {
+  key: string;
+  image: string;
+};
+
+export type QrPollResult = {
+  state: "waiting" | "scanned" | "confirmed" | "expired" | "error";
+  message: string;
+  login: LoginStatus | null;
+};
+
 export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
@@ -106,6 +126,9 @@ export const api = {
   readCookieFile: (path: string) => invoke<string>("read_cookie_file", { path }),
   loadHistory: () => invoke<HistoryEntry[]>("load_history"),
   saveHistory: (entries: HistoryEntry[]) => invoke<void>("save_history", { entries }),
+  checkLogin: (cookie?: string) => invoke<LoginStatus>("check_login", { cookie: cookie ?? null }),
+  startQrLogin: () => invoke<QrLoginInfo>("start_qr_login"),
+  pollQrLogin: (key: string) => invoke<QrPollResult>("poll_qr_login", { key }),
 };
 
 export const DEFAULT_DFNS = [
