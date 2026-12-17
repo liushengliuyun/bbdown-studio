@@ -1,0 +1,353 @@
+import { useMemo } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
+import {
+  CircleAlert,
+  Clock,
+  Download,
+  Film,
+  FolderOpen,
+  Link2,
+  LoaderCircle,
+  Music,
+  Search,
+  User,
+} from "lucide-react";
+import {
+  DEFAULT_DFNS,
+  ENCODING_OPTIONS,
+  type VideoInfo,
+  type PageInfo,
+} from "../api";
+import type { Task } from "../types";
+import TaskCard from "../components/TaskCard";
+
+export type DownloadOptions = {
+  audioOnly: boolean;
+  danmaku: boolean;
+  skipCover: boolean;
+  skipSubtitle: boolean;
+};
+
+type Props = {
+  url: string;
+  setUrl: (v: string) => void;
+  probing: boolean;
+  probeError: string;
+  onProbe: () => void;
+  info: VideoInfo | null;
+  selectedPages: Set<number>;
+  togglePage: (index: number) => void;
+  selectAllPages: () => void;
+  clearPages: () => void;
+  quality: string;
+  setQuality: (v: string) => void;
+  encoding: string;
+  setEncoding: (v: string) => void;
+  options: DownloadOptions;
+  setOptions: (updater: (prev: DownloadOptions) => DownloadOptions) => void;
+  outputDir: string;
+  setOutputDir: (v: string) => void;
+  tasks: Task[];
+  now: number;
+  onStart: () => void;
+  onCancelTask: (id: string) => void;
+  onOpenPath: (path: string) => void;
+  onRemoveTask: (id: string) => void;
+};
+
+export default function DownloadView({
+  url,
+  setUrl,
+  probing,
+  probeError,
+  onProbe,
+  info,
+  selectedPages,
+  togglePage,
+  selectAllPages,
+  clearPages,
+  quality,
+  setQuality,
+  encoding,
+  setEncoding,
+  options,
+  setOptions,
+  outputDir,
+  setOutputDir,
+  tasks,
+  now,
+  onStart,
+  onCancelTask,
+  onOpenPath,
+  onRemoveTask,
+}: Props) {
+  const dfnOptions = useMemo(() => {
+    if (!info) return [] as string[];
+    const present = new Set<string>();
+    info.pages.forEach((p) => p.videoStreams.forEach((s) => present.add(s.dfn)));
+    const ordered = DEFAULT_DFNS.filter((d) => present.has(d));
+    const extra = [...present].filter((d) => !DEFAULT_DFNS.includes(d));
+    const all = [...ordered, ...extra];
+    if (quality && !all.includes(quality)) all.unshift(quality);
+    return all;
+  }, [info, quality]);
+
+  const singlePage: PageInfo | null = useMemo(() => {
+    if (!info || selectedPages.size !== 1) return null;
+    const [only] = [...selectedPages];
+    return info.pages.find((p) => p.index === only) ?? null;
+  }, [info, selectedPages]);
+
+  const pickDir = async () => {
+    const res = await open({
+      directory: true,
+      multiple: false,
+      defaultPath: outputDir || undefined,
+      title: "选择保存文件夹",
+    });
+    if (typeof res === "string") setOutputDir(res);
+  };
+
+  const allSelected = info ? info.pages.every((p) => selectedPages.has(p.index)) : false;
+  const selectedCount = selectedPages.size;
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <h1>下载视频</h1>
+        <p>粘贴 Bilibili 视频链接，解析分 P 与画质后一键下载。</p>
+      </header>
+
+      <section className="card url-card">
+        <div className="url-row">
+          <div className="input-wrap">
+            <Link2 size={18} className="input-icon" />
+            <input
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !probing && url.trim()) onProbe();
+              }}
+              placeholder="粘贴 Bilibili 视频链接或 BV / av / ep / ss 号"
+              spellCheck={false}
+            />
+          </div>
+          <button
+            className="btn primary"
+            disabled={probing || !url.trim()}
+            onClick={onProbe}
+          >
+            {probing ? <LoaderCircle size={18} className="spin" /> : <Search size={18} />}
+            {probing ? "解析中…" : "解析"}
+          </button>
+        </div>
+        {probeError && (
+          <div className="alert error">
+            <CircleAlert size={16} />
+            <span>{probeError}</span>
+          </div>
+        )}
+      </section>
+
+      {!info && !probing && (
+        <section className="empty-hint">
+          <div className="empty-icon">
+            <Film size={28} />
+          </div>
+          <h3>还没有解析视频</h3>
+          <p>
+            支持普通视频、分 P 视频、番剧与合集链接。解析后可挑选分 P、画质与编码，并选择仅音频或附带弹幕。
+          </p>
+        </section>
+      )}
+
+      {info && (
+        <section className="card info-card">
+          <div className="info-title-row">
+            <h2 className="video-title">{info.title}</h2>
+            <span className="badge">{info.pages.length === 1 ? "单 P 视频" : `${info.pages.length} 个分 P`}</span>
+          </div>
+          <div className="meta-row">
+            {info.publishTime && (
+              <span className="meta-item">
+                <Clock size={14} /> {info.publishTime}
+              </span>
+            )}
+            {info.upUrl && (
+              <button className="link-btn" onClick={() => onOpenPath(info.upUrl)}>
+                <User size={14} /> UP 主页
+              </button>
+            )}
+          </div>
+
+          <div className="divider" />
+
+          <div className="section-label">
+            <span>选择分 P</span>
+            <div className="section-actions">
+              <button className="link-btn" onClick={selectAllPages} disabled={allSelected}>
+                全选
+              </button>
+              <button className="link-btn" onClick={clearPages} disabled={selectedCount === 0}>
+                清空
+              </button>
+            </div>
+          </div>
+
+          <div className="page-list">
+            {info.pages.map((p) => {
+              const checked = selectedPages.has(p.index);
+              return (
+                <label key={p.index} className={`page-row ${checked ? "selected" : ""}`}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => togglePage(p.index)}
+                  />
+                  <span className="page-no">P{p.index}</span>
+                  <span className="page-title">{p.title || `第 ${p.index} P`}</span>
+                  <span className="page-dur">{p.duration}</span>
+                </label>
+              );
+            })}
+          </div>
+
+          <div className="grid-2">
+            <label className="field">
+              <span>画质优先级</span>
+              <select value={quality} onChange={(e) => setQuality(e.target.value)}>
+                <option value="">自动（最高可用画质）</option>
+                {dfnOptions.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span>编码优先级</span>
+              <select value={encoding} onChange={(e) => setEncoding(e.target.value)}>
+                {ENCODING_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          {singlePage && singlePage.videoStreams.length > 0 && (
+            <div className="stream-hint">
+              <Film size={14} />
+              <span className="stream-hint-label">该分 P 可用画质：</span>
+              <div className="stream-chips">
+                {singlePage.videoStreams.map((s) => (
+                  <span className="chip" key={s.index} title={`${s.res} · ${s.fps} fps · ${s.kbps} kbps · ~${s.size}`}>
+                    {s.dfn} · {s.codec} · ~{s.size}
+                  </span>
+                ))}
+                {singlePage.audioStreams[0] && (
+                  <span className="chip audio" title={`${singlePage.audioStreams[0].kbps} kbps · ~${singlePage.audioStreams[0].size}`}>
+                    <Music size={12} /> 音频 {singlePage.audioStreams[0].kbps} kbps
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="opts-row">
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={options.audioOnly}
+                onChange={(e) =>
+                  setOptions((o) => ({ ...o, audioOnly: e.target.checked }))
+                }
+              />
+              仅下载音频
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={options.danmaku}
+                onChange={(e) => setOptions((o) => ({ ...o, danmaku: e.target.checked }))}
+              />
+              下载弹幕
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={options.skipCover}
+                onChange={(e) => setOptions((o) => ({ ...o, skipCover: e.target.checked }))}
+              />
+              跳过封面
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={options.skipSubtitle}
+                onChange={(e) =>
+                  setOptions((o) => ({ ...o, skipSubtitle: e.target.checked }))
+                }
+              />
+              跳过字幕
+            </label>
+          </div>
+
+          <div className="field">
+            <span>保存到</span>
+            <div className="dir-row">
+              <input
+                value={outputDir}
+                onChange={(e) => setOutputDir(e.target.value)}
+                placeholder="选择保存文件夹"
+                spellCheck={false}
+              />
+              <button className="btn ghost" onClick={pickDir}>
+                <FolderOpen size={16} /> 选择文件夹
+              </button>
+            </div>
+          </div>
+
+          <div className="start-row">
+            <span className="muted">
+              {selectedCount === 0
+                ? "请至少选择一个分 P"
+                : `已选 ${selectedCount} 个分 P${selectedCount > 1 ? "，将依次下载" : ""}`}
+            </span>
+            <button
+              className="btn primary big"
+              disabled={selectedCount === 0 || !outputDir.trim()}
+              onClick={onStart}
+            >
+              <Download size={18} /> 开始下载
+            </button>
+          </div>
+        </section>
+      )}
+
+      {tasks.length > 0 && (
+        <section className="tasks-section">
+          <div className="section-heading">
+            <h3>下载任务</h3>
+            <span className="muted small">
+              {tasks.filter((t) => t.status === "running").length} 个进行中 · 共 {tasks.length} 个
+            </span>
+          </div>
+          <div className="task-list">
+            {tasks.map((t) => (
+              <TaskCard
+                key={t.id}
+                task={t}
+                now={now}
+                onCancel={onCancelTask}
+                onOpen={onOpenPath}
+                onRemove={onRemoveTask}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
