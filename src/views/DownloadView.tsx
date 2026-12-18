@@ -12,12 +12,7 @@ import {
   Search,
   User,
 } from "lucide-react";
-import {
-  DEFAULT_DFNS,
-  ENCODING_OPTIONS,
-  type VideoInfo,
-  type PageInfo,
-} from "../api";
+import { DEFAULT_DFNS, ENCODING_OPTIONS, type VideoInfo } from "../api";
 import type { Task } from "../types";
 import TaskCard from "../components/TaskCard";
 
@@ -94,11 +89,19 @@ export default function DownloadView({
     return all;
   }, [info, quality]);
 
-  const singlePage: PageInfo | null = useMemo(() => {
-    if (!info || selectedPages.size !== 1) return null;
-    const [only] = [...selectedPages];
-    return info.pages.find((p) => p.index === only) ?? null;
+  const selectedPageList = useMemo(() => {
+    if (!info) return [] as VideoInfo["pages"];
+    return info.pages
+      .filter((p) => selectedPages.has(p.index))
+      .sort((a, b) => a.index - b.index);
   }, [info, selectedPages]);
+
+  const qualityMissingOn = useMemo(() => {
+    if (!quality || selectedPageList.length < 2) return [] as number[];
+    return selectedPageList
+      .filter((p) => !p.videoStreams.some((s) => s.dfn === quality))
+      .map((p) => p.index);
+  }, [quality, selectedPageList]);
 
   const pickDir = async () => {
     const res = await open({
@@ -238,33 +241,59 @@ export default function DownloadView({
             </label>
           </div>
 
-          {singlePage && singlePage.videoStreams.length > 0 && (
+          {selectedPageList.some((p) => p.videoStreams.length > 0 || p.audioStreams.length > 0) && (
             <div className="stream-hint">
-              <Film size={14} />
-              <span className="stream-hint-label">该分 P 可用画质：</span>
-              <div className="stream-chips">
-                {singlePage.videoStreams.map((s) => {
-                  const active = quality === s.dfn;
-                  return (
-                    <button
-                      type="button"
-                      key={s.index}
-                      className={`chip chip-btn ${active ? "active" : ""}`}
-                      title={`点击选择 ${s.dfn}（${s.res} · ${s.fps} fps · ${s.kbps} kbps · ~${s.size}）${
-                        active ? "，再次点击恢复自动" : ""
-                      }`}
-                      onClick={() => setQuality(active ? "" : s.dfn)}
-                    >
-                      {s.dfn} · {s.codec} · ~{s.size}
-                    </button>
-                  );
-                })}
-                {singlePage.audioStreams[0] && (
-                  <span className="chip audio" title={`${singlePage.audioStreams[0].kbps} kbps · ~${singlePage.audioStreams[0].size}`}>
-                    <Music size={12} /> 音频 {singlePage.audioStreams[0].kbps} kbps
-                  </span>
-                )}
+              <div className="stream-hint-head">
+                <Film size={14} />
+                <span className="stream-hint-label">
+                  {selectedPageList.length === 1
+                    ? "该分 P 可用画质（点击即可选择）："
+                    : "所选分 P 可用画质（点击即可设为画质优先级）："}
+                </span>
               </div>
+              <div className="stream-pages">
+                {selectedPageList.map((p) => (
+                  <div className="stream-page-row" key={p.index}>
+                    {selectedPageList.length > 1 && (
+                      <span className="stream-page-tag">P{p.index}</span>
+                    )}
+                    <div className="stream-chips">
+                      {p.videoStreams.map((s) => {
+                        const active = quality === s.dfn;
+                        return (
+                          <button
+                            type="button"
+                            key={s.index}
+                            className={`chip chip-btn ${active ? "active" : ""}`}
+                            title={`点击选择 ${s.dfn}（${s.res} · ${s.fps} fps · ${s.kbps} kbps · ~${s.size}）${
+                              active ? "，再次点击恢复自动" : ""
+                            }`}
+                            onClick={() => setQuality(active ? "" : s.dfn)}
+                          >
+                            {s.dfn} · {s.codec} · ~{s.size}
+                          </button>
+                        );
+                      })}
+                      {p.audioStreams[0] && (
+                        <span
+                          className="chip audio"
+                          title={`${p.audioStreams[0].kbps} kbps · ~${p.audioStreams[0].size}`}
+                        >
+                          <Music size={12} /> 音频 {p.audioStreams[0].kbps} kbps
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {qualityMissingOn.length > 0 && (
+                <div className="stream-note">
+                  <CircleAlert size={13} />
+                  <span>
+                    P{qualityMissingOn.join(" / P")} 不支持「{quality}」，下载时会自动使用其可用画质。
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
