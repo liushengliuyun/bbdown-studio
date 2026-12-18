@@ -66,6 +66,10 @@ export default function App() {
   const [outputDir, setOutputDir] = useState("");
 
   const [tasks, setTasks] = useState<Task[]>([]);
+  const tasksRef = useRef<Task[]>([]);
+  useEffect(() => {
+    tasksRef.current = tasks;
+  }, [tasks]);
   const [now, setNow] = useState(() => Date.now());
 
   const [toast, setToast] = useState("");
@@ -257,6 +261,11 @@ export default function App() {
 
   const handleStart = async () => {
     if (!info) return;
+    // Guard against double-clicks / re-entry before React re-renders the disabled button.
+    if (tasksRef.current.some((t) => t.status === "running")) {
+      showToast("已有下载任务正在进行，请等待完成");
+      return;
+    }
     const pages = [...selectedPages].sort((a, b) => a - b);
     if (pages.length === 0) return;
     const dir = outputDir.trim() || settings.outputDir;
@@ -284,6 +293,7 @@ export default function App() {
       logs: [],
       startedAt: Date.now(),
     };
+    tasksRef.current = [task, ...tasksRef.current];
     setTasks((prev) => [task, ...prev]);
     setNow(Date.now());
 
@@ -304,6 +314,11 @@ export default function App() {
     } catch (e) {
       const msg = errMsg(e);
       delete metaRef.current[id];
+      tasksRef.current = tasksRef.current.map((t) =>
+        t.id === id
+          ? { ...t, status: "error", stage: "失败", error: msg, endedAt: Date.now() }
+          : t,
+      );
       setTasks((prev) =>
         prev.map((t) =>
           t.id === id
@@ -485,6 +500,7 @@ export default function App() {
               setOutputDir={setOutputDir}
               tasks={tasks}
               now={now}
+              downloading={runningCount > 0}
               onStart={handleStart}
               onCancelTask={handleCancelTask}
               onOpenPath={handleOpenPath}

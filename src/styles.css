@@ -871,6 +871,23 @@ select {
   background: var(--accent-2-soft);
 }
 
+.chip-btn {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+
+.chip-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.chip-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
 .opts-row {
   display: flex;
   flex-wrap: wrap;

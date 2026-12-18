@@ -49,6 +49,7 @@ type Props = {
   setOutputDir: (v: string) => void;
   tasks: Task[];
   now: number;
+  downloading: boolean;
   onStart: () => void;
   onCancelTask: (id: string) => void;
   onOpenPath: (path: string) => void;
@@ -76,6 +77,7 @@ export default function DownloadView({
   setOutputDir,
   tasks,
   now,
+  downloading,
   onStart,
   onCancelTask,
   onOpenPath,
@@ -241,11 +243,22 @@ export default function DownloadView({
               <Film size={14} />
               <span className="stream-hint-label">该分 P 可用画质：</span>
               <div className="stream-chips">
-                {singlePage.videoStreams.map((s) => (
-                  <span className="chip" key={s.index} title={`${s.res} · ${s.fps} fps · ${s.kbps} kbps · ~${s.size}`}>
-                    {s.dfn} · {s.codec} · ~{s.size}
-                  </span>
-                ))}
+                {singlePage.videoStreams.map((s) => {
+                  const active = quality === s.dfn;
+                  return (
+                    <button
+                      type="button"
+                      key={s.index}
+                      className={`chip chip-btn ${active ? "active" : ""}`}
+                      title={`点击选择 ${s.dfn}（${s.res} · ${s.fps} fps · ${s.kbps} kbps · ~${s.size}）${
+                        active ? "，再次点击恢复自动" : ""
+                      }`}
+                      onClick={() => setQuality(active ? "" : s.dfn)}
+                    >
+                      {s.dfn} · {s.codec} · ~{s.size}
+                    </button>
+                  );
+                })}
                 {singlePage.audioStreams[0] && (
                   <span className="chip audio" title={`${singlePage.audioStreams[0].kbps} kbps · ~${singlePage.audioStreams[0].size}`}>
                     <Music size={12} /> 音频 {singlePage.audioStreams[0].kbps} kbps
@@ -311,16 +324,23 @@ export default function DownloadView({
 
           <div className="start-row">
             <span className="muted">
-              {selectedCount === 0
-                ? "请至少选择一个分 P"
-                : `已选 ${selectedCount} 个分 P${selectedCount > 1 ? "，将依次下载" : ""}`}
+              {downloading
+                ? "当前有下载任务正在进行，完成后可继续下载"
+                : selectedCount === 0
+                  ? "请至少选择一个分 P"
+                  : `已选 ${selectedCount} 个分 P${selectedCount > 1 ? "，将依次下载" : ""}`}
             </span>
             <button
               className="btn primary big"
-              disabled={selectedCount === 0 || !outputDir.trim()}
+              disabled={selectedCount === 0 || !outputDir.trim() || downloading}
               onClick={onStart}
             >
-              <Download size={18} /> 开始下载
+              {downloading ? (
+                <LoaderCircle size={18} className="spin" />
+              ) : (
+                <Download size={18} />
+              )}
+              {downloading ? "下载中…" : "开始下载"}
             </button>
           </div>
         </section>
