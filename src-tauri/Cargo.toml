@@ -1,6 +1,6 @@
 [package]
 name = "bbdown-studio"
-version = "0.1.4"
+version = "0.1.6"
 description = "BBDown Studio - Bilibili 视频下载器"
 authors = ["liushengliuyun"]
 edition = "2021"

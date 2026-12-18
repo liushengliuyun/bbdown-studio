@@ -639,7 +639,15 @@ fn run_probe(
     cookie: &str,
 ) -> Result<VideoInfo, String> {
     let mut cmd = Command::new(bbdown);
-    cmd.arg(url).arg("-info").arg("--show-all").arg("--skip-ai");
+    // `-p ALL` is required: when the pasted URL contains `?p=N`, BBDown only
+    // resolves stream info for that page, leaving every other page without
+    // quality options. Forcing ALL makes it parse every page's streams.
+    cmd.arg(url)
+        .arg("-info")
+        .arg("--show-all")
+        .arg("-p")
+        .arg("ALL")
+        .arg("--skip-ai");
     if let Some(ff) = &ffmpeg {
         cmd.arg("--ffmpeg-path").arg(ff);
     }
@@ -678,7 +686,7 @@ fn run_probe(
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => {
-                if start.elapsed() > Duration::from_secs(120) {
+                if start.elapsed() > Duration::from_secs(240) {
                     timed_out = true;
                     let _ = child.kill();
                     let _ = child.wait();
@@ -692,7 +700,7 @@ fn run_probe(
     let mut lines = t_out.join().unwrap_or_default();
     lines.extend(t_err.join().unwrap_or_default());
     if timed_out {
-        return Err("解析超时（120 秒），请检查网络或链接".into());
+        return Err("解析超时（240 秒），请检查网络或链接".into());
     }
 
     let cleaned: Vec<String> = lines

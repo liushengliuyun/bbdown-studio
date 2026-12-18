@@ -12,7 +12,12 @@ import {
   Search,
   User,
 } from "lucide-react";
-import { DEFAULT_DFNS, ENCODING_OPTIONS, type VideoInfo } from "../api";
+import {
+  DEFAULT_DFNS,
+  ENCODING_OPTIONS,
+  type VideoInfo,
+  type VideoStream,
+} from "../api";
 import type { Task } from "../types";
 import TaskCard from "../components/TaskCard";
 
@@ -22,6 +27,47 @@ export type DownloadOptions = {
   skipCover: boolean;
   skipSubtitle: boolean;
 };
+
+type QualityGroup = {
+  dfn: string;
+  best: VideoStream;
+  all: VideoStream[];
+};
+
+/**
+ * Collapse BBDown's per-codec stream list into one entry per quality label
+ * (e.g. 1080P 高清 AVC/HEVC/AV1 -> a single "1080P 高清" chip). The shown codec
+ * follows the current encoding priority; all codecs stay available as tooltip
+ * details and are chosen by BBDown via -e.
+ */
+function groupVideoStreams(streams: VideoStream[], encoding: string): QualityGroup[] {
+  const pref = encoding
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const codecRank = (codec: string) => {
+    const i = pref.indexOf(codec.toLowerCase());
+    return i === -1 ? 99 : i;
+  };
+  const dfnOrder = (d: string) => {
+    const i = DEFAULT_DFNS.indexOf(d);
+    return i === -1 ? 999 : i;
+  };
+  const byDfn = new Map<string, VideoStream[]>();
+  for (const s of streams) {
+    const arr = byDfn.get(s.dfn);
+    if (arr) arr.push(s);
+    else byDfn.set(s.dfn, [s]);
+  }
+  return [...byDfn.entries()]
+    .map(([dfn, list]) => {
+      const all = [...list].sort(
+        (a, b) => codecRank(a.codec) - codecRank(b.codec) || b.kbps - a.kbps,
+      );
+      return { dfn, best: all[0], all };
+    })
+    .sort((a, b) => dfnOrder(a.dfn) - dfnOrder(b.dfn));
+}
 
 type Props = {
   url: string;
@@ -96,12 +142,27 @@ export default function DownloadView({
       .sort((a, b) => a.index - b.index);
   }, [info, selectedPages]);
 
+  const parsedPages = useMemo(
+    () =>
+      selectedPageList.filter(
+        (p) => p.videoStreams.length > 0 || p.audioStreams.length > 0,
+      ),
+    [selectedPageList],
+  );
+  const unparsedPages = useMemo(
+    () =>
+      selectedPageList.filter(
+        (p) => p.videoStreams.length === 0 && p.audioStreams.length === 0,
+      ),
+    [selectedPageList],
+  );
+
   const qualityMissingOn = useMemo(() => {
-    if (!quality || selectedPageList.length < 2) return [] as number[];
-    return selectedPageList
+    if (!quality || parsedPages.length < 2) return [] as number[];
+    return parsedPages
       .filter((p) => !p.videoStreams.some((s) => s.dfn === quality))
       .map((p) => p.index);
-  }, [quality, selectedPageList]);
+  }, [quality, parsedPages]);
 
   const pickDir = async () => {
     const res = await open({
@@ -241,7 +302,7 @@ export default function DownloadView({
             </label>
           </div>
 
-          {selectedPageList.some((p) => p.videoStreams.length > 0 || p.audioStreams.length > 0) && (
+          {selectedPageList.length > 0 && (
             <div className="stream-hint">
               <div className="stream-hint-head">
                 <Film size={14} />
@@ -251,41 +312,56 @@ export default function DownloadView({
                     : "所选分 P 可用画质（点击即可设为画质优先级）："}
                 </span>
               </div>
-              <div className="stream-pages">
-                {selectedPageList.map((p) => (
-                  <div className="stream-page-row" key={p.index}>
-                    {selectedPageList.length > 1 && (
-                      <span className="stream-page-tag">P{p.index}</span>
-                    )}
-                    <div className="stream-chips">
-                      {p.videoStreams.map((s) => {
-                        const active = quality === s.dfn;
-                        return (
-                          <button
-                            type="button"
-                            key={s.index}
-                            className={`chip chip-btn ${active ? "active" : ""}`}
-                            title={`点击选择 ${s.dfn}（${s.res} · ${s.fps} fps · ${s.kbps} kbps · ~${s.size}）${
-                              active ? "，再次点击恢复自动" : ""
-                            }`}
-                            onClick={() => setQuality(active ? "" : s.dfn)}
-                          >
-                            {s.dfn} · {s.codec} · ~{s.size}
-                          </button>
-                        );
-                      })}
-                      {p.audioStreams[0] && (
-                        <span
-                          className="chip audio"
-                          title={`${p.audioStreams[0].kbps} kbps · ~${p.audioStreams[0].size}`}
-                        >
-                          <Music size={12} /> 音频 {p.audioStreams[0].kbps} kbps
-                        </span>
+              {parsedPages.length > 0 && (
+                <div className="stream-pages">
+                  {parsedPages.map((p) => (
+                    <div className="stream-page-row" key={p.index}>
+                      {selectedPageList.length > 1 && (
+                        <span className="stream-page-tag">P{p.index}</span>
                       )}
+                      <div className="stream-chips">
+                        {groupVideoStreams(p.videoStreams, encoding).map((g) => {
+                          const active = quality === g.dfn;
+                          const allCodecs = g.all
+                            .map((x) => `${x.codec} ~${x.size}`)
+                            .join(" / ");
+                          return (
+                            <button
+                              type="button"
+                              key={g.dfn}
+                              className={`chip chip-btn ${active ? "active" : ""}`}
+                              title={`点击选择 ${g.dfn}（${g.best.res} · ${g.best.fps} fps · ${g.best.kbps} kbps · ~${g.best.size}）${
+                                g.all.length > 1 ? `；全部编码：${allCodecs}` : ""
+                              }${active ? "；再次点击恢复自动" : ""}`}
+                              onClick={() => setQuality(active ? "" : g.dfn)}
+                            >
+                              {g.dfn} · {g.best.codec} · ~{g.best.size}
+                            </button>
+                          );
+                        })}
+                        {p.audioStreams[0] && (
+                          <span
+                            className="chip audio"
+                            title={`${p.audioStreams[0].kbps} kbps · ~${p.audioStreams[0].size}`}
+                          >
+                            <Music size={12} /> 音频 {p.audioStreams[0].kbps} kbps
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
+              {unparsedPages.length > 0 && (
+                <div className="stream-unparsed">
+                  <CircleAlert size={13} />
+                  <span>
+                    {parsedPages.length > 0
+                      ? `P${unparsedPages.map((p) => p.index).join(" / P")} 未解析到画质信息，下载时会按画质优先级自动选择。`
+                      : "所选分 P 未解析到画质信息，下载时会按画质优先级自动选择。"}
+                  </span>
+                </div>
+              )}
               {qualityMissingOn.length > 0 && (
                 <div className="stream-note">
                   <CircleAlert size={13} />
