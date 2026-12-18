@@ -71,9 +71,9 @@ export default function SettingsView({
       const res = await open({
         multiple: false,
         directory: false,
-        title: "选择 BBDown.data 或 cookie 文本文件",
+        title: "选择 BBDown.data（位于 BBDown 程序目录，如 C:\\ProgramerTool\\BBDown\\bin）",
         filters: [
-          { name: "Cookie 文件", extensions: ["data", "txt", "json"] },
+          { name: "BBDown 数据文件 (BBDown.data)", extensions: ["data", "txt"] },
           { name: "所有文件", extensions: ["*"] },
         ],
       });

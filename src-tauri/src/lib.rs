@@ -570,8 +570,28 @@ fn get_settings(state: State<'_, AppState>) -> Settings {
     state.settings.lock().unwrap().clone()
 }
 
+fn validate_cookie(cookie: &str) -> Result<(), String> {
+    if cookie.trim().is_empty() {
+        return Ok(());
+    }
+    if !cookie.contains("SESSDATA=") {
+        let trimmed = cookie.trim_start();
+        let looks_json = trimmed.starts_with('{') || trimmed.starts_with('[');
+        let reason = if looks_json {
+            "所选文件看起来是 JSON，不是 Cookie 文件。"
+        } else {
+            "所选内容不包含 SESSDATA，不是有效的 Bilibili 登录 Cookie。"
+        };
+        return Err(format!(
+            "{reason}请选择 BBDown.data（位于 BBDown 程序目录，内容是一行形如 SESSDATA=…; bili_jct=… 的长字符串）。"
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+    validate_cookie(&settings.cookie)?;
     write_settings_file(&app, &settings)?;
     *state.settings.lock().unwrap() = settings;
     Ok(())
@@ -1125,6 +1145,18 @@ fn read_cookie_file(path: String) -> Result<String, String> {
         .to_string();
     if cookie.is_empty() {
         return Err("文件内容为空".into());
+    }
+    if !cookie.contains("SESSDATA=") {
+        let looks_json = (text.trim_start().starts_with('{') || text.trim_start().starts_with('['))
+            && !text.contains("; ");
+        let reason = if looks_json {
+            "所选文件看起来是 JSON，不是 Cookie 文件。".to_string()
+        } else {
+            "所选文件不包含 SESSDATA，不是有效的 Bilibili 登录 Cookie。".to_string()
+        };
+        return Err(format!(
+            "{reason}请选择 BBDown.data（通常位于 BBDown 程序目录，内容是一行形如 SESSDATA=…; bili_jct=… 的长字符串）。"
+        ));
     }
     Ok(cookie)
 }

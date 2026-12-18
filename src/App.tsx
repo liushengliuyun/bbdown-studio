@@ -76,7 +76,7 @@ export default function App() {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(""), 2400);
+    toastTimer.current = window.setTimeout(() => setToast(""), msg.length > 24 ? 5200 : 2400);
   }, []);
 
   const refreshLogin = useCallback(async (cookie?: string): Promise<LoginStatus | null> => {
