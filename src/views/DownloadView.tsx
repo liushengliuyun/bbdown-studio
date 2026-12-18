@@ -15,6 +15,7 @@ import {
 import {
   DEFAULT_DFNS,
   ENCODING_OPTIONS,
+  type PageInfo,
   type VideoInfo,
   type VideoStream,
 } from "../api";
@@ -32,15 +33,53 @@ type QualityGroup = {
   dfn: string;
   best: VideoStream;
   all: VideoStream[];
+  pageIndices: number[];
+  sizeText: string;
+  codecSummary: string;
 };
 
+function parseSizeMB(size: string): number {
+  const m = /([\d.]+)\s*(GB|MB|KB|B)/i.exec(size.trim());
+  if (!m) return NaN;
+  const n = parseFloat(m[1]);
+  const unit = m[2].toUpperCase();
+  if (unit === "GB") return n * 1024;
+  if (unit === "MB") return n;
+  if (unit === "KB") return n / 1024;
+  return n / (1024 * 1024);
+}
+
+function formatSizeMB(mb: number): string {
+  if (!Number.isFinite(mb)) return "";
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  if (mb >= 1) return `${mb.toFixed(2)} MB`;
+  return `${(mb * 1024).toFixed(0)} KB`;
+}
+
+function sizeRangeLabel(values: number[]): string {
+  const nums = values.filter(Number.isFinite);
+  if (nums.length === 0) return "";
+  const min = Math.min(...nums);
+  const max = Math.max(...nums);
+  if (Math.abs(max - min) < 0.05) return `~${formatSizeMB(min)}`;
+  const minStr = formatSizeMB(min);
+  const maxStr = formatSizeMB(max);
+  const minUnit = minStr.slice(minStr.lastIndexOf(" ") + 1);
+  const maxUnit = maxStr.slice(maxStr.lastIndexOf(" ") + 1);
+  if (minUnit === maxUnit) {
+    return `~${minStr.slice(0, minStr.lastIndexOf(" "))}–${maxStr}`;
+  }
+  return `~${minStr}–${maxStr}`;
+}
+
 /**
- * Collapse BBDown's per-codec stream list into one entry per quality label
- * (e.g. 1080P 高清 AVC/HEVC/AV1 -> a single "1080P 高清" chip). The shown codec
- * follows the current encoding priority; all codecs stay available as tooltip
- * details and are chosen by BBDown via -e.
+ * Collapse streams across all parsed selected pages into one chip per quality
+ * label. Quality is a global priority (-q) that applies to every selected page,
+ * so a single list is enough; AVC/HEVC/AV1 variants of the same quality are
+ * merged too (the shown codec follows the encoding priority, all codecs are in
+ * the tooltip). Sizes are shown as a range when pages differ.
  */
-function groupVideoStreams(streams: VideoStream[], encoding: string): QualityGroup[] {
+function groupQualityAcrossPages(pages: PageInfo[], encoding: string): QualityGroup[] {
   const pref = encoding
     .split(",")
     .map((s) => s.trim().toLowerCase())
@@ -53,18 +92,61 @@ function groupVideoStreams(streams: VideoStream[], encoding: string): QualityGro
     const i = DEFAULT_DFNS.indexOf(d);
     return i === -1 ? 999 : i;
   };
-  const byDfn = new Map<string, VideoStream[]>();
-  for (const s of streams) {
-    const arr = byDfn.get(s.dfn);
-    if (arr) arr.push(s);
-    else byDfn.set(s.dfn, [s]);
+
+  type Entry = { page: number; stream: VideoStream };
+  const byDfn = new Map<string, Entry[]>();
+  for (const p of pages) {
+    for (const stream of p.videoStreams) {
+      const arr = byDfn.get(stream.dfn);
+      if (arr) arr.push({ page: p.index, stream });
+      else byDfn.set(stream.dfn, [{ page: p.index, stream }]);
+    }
   }
+
   return [...byDfn.entries()]
-    .map(([dfn, list]) => {
-      const all = [...list].sort(
-        (a, b) => codecRank(a.codec) - codecRank(b.codec) || b.kbps - a.kbps,
+    .map(([dfn, entries]) => {
+      const sorted = [...entries].sort(
+        (a, b) =>
+          codecRank(a.stream.codec) - codecRank(b.stream.codec) ||
+          b.stream.kbps - a.stream.kbps,
       );
-      return { dfn, best: all[0], all };
+      const best = sorted[0].stream;
+      const pageIndices = [...new Set(entries.map((e) => e.page))].sort((a, b) => a - b);
+
+      // One size per page: use the chosen codec when that page has it, else the
+      // page's own best-ranked codec.
+      const perPageSizes: number[] = [];
+      const codecSizes = new Map<string, number[]>();
+      for (const pageIdx of pageIndices) {
+        const pageStreams = entries
+          .filter((e) => e.page === pageIdx)
+          .map((e) => e.stream)
+          .sort(
+            (a, b) =>
+              codecRank(a.codec) - codecRank(b.codec) || b.kbps - a.kbps,
+          );
+        const chosen = pageStreams.find((s) => s.codec === best.codec) ?? pageStreams[0];
+        if (chosen) perPageSizes.push(parseSizeMB(chosen.size));
+        for (const s of pageStreams) {
+          const arr = codecSizes.get(s.codec) ?? [];
+          arr.push(parseSizeMB(s.size));
+          codecSizes.set(s.codec, arr);
+        }
+      }
+
+      const codecSummary = [...codecSizes.entries()]
+        .sort((a, b) => codecRank(a[0]) - codecRank(b[0]) || b[1][0] - a[1][0])
+        .map(([codec, sizes]) => `${codec} ${sizeRangeLabel(sizes)}`)
+        .join(" / ");
+
+      return {
+        dfn,
+        best,
+        all: sorted.map((e) => e.stream),
+        pageIndices,
+        sizeText: sizeRangeLabel(perPageSizes),
+        codecSummary,
+      };
     })
     .sort((a, b) => dfnOrder(a.dfn) - dfnOrder(b.dfn));
 }
@@ -163,6 +245,29 @@ export default function DownloadView({
       .filter((p) => !p.videoStreams.some((s) => s.dfn === quality))
       .map((p) => p.index);
   }, [quality, parsedPages]);
+
+  const qualityGroups = useMemo(
+    () => groupQualityAcrossPages(parsedPages, encoding),
+    [parsedPages, encoding],
+  );
+
+  const audioSummary = useMemo(() => {
+    const items = parsedPages
+      .filter((p) => p.audioStreams[0])
+      .map((p) => ({ index: p.index, stream: p.audioStreams[0] }));
+    if (items.length === 0) return null;
+    const kbps = items.map((x) => x.stream.kbps);
+    const min = Math.min(...kbps);
+    const max = Math.max(...kbps);
+    const label = min === max ? `${min} kbps` : `${min}–${max} kbps`;
+    const detail =
+      items.length === 1
+        ? `${items[0].stream.kbps} kbps · ~${items[0].stream.size}`
+        : items
+            .map((x) => `P${x.index} ${x.stream.kbps} kbps ~${x.stream.size}`)
+            .join(" / ");
+    return { label, detail };
+  }, [parsedPages]);
 
   const pickDir = async () => {
     const res = await open({
@@ -309,47 +414,36 @@ export default function DownloadView({
                 <span className="stream-hint-label">
                   {selectedPageList.length === 1
                     ? "该分 P 可用画质（点击即可选择）："
-                    : "所选分 P 可用画质（点击即可设为画质优先级）："}
+                    : "所选分 P 可用画质（点击设为画质优先级，对所有已选分 P 生效）："}
                 </span>
               </div>
               {parsedPages.length > 0 && (
-                <div className="stream-pages">
-                  {parsedPages.map((p) => (
-                    <div className="stream-page-row" key={p.index}>
-                      {selectedPageList.length > 1 && (
-                        <span className="stream-page-tag">P{p.index}</span>
-                      )}
-                      <div className="stream-chips">
-                        {groupVideoStreams(p.videoStreams, encoding).map((g) => {
-                          const active = quality === g.dfn;
-                          const allCodecs = g.all
-                            .map((x) => `${x.codec} ~${x.size}`)
-                            .join(" / ");
-                          return (
-                            <button
-                              type="button"
-                              key={g.dfn}
-                              className={`chip chip-btn ${active ? "active" : ""}`}
-                              title={`点击选择 ${g.dfn}（${g.best.res} · ${g.best.fps} fps · ${g.best.kbps} kbps · ~${g.best.size}）${
-                                g.all.length > 1 ? `；全部编码：${allCodecs}` : ""
-                              }${active ? "；再次点击恢复自动" : ""}`}
-                              onClick={() => setQuality(active ? "" : g.dfn)}
-                            >
-                              {g.dfn} · {g.best.codec} · ~{g.best.size}
-                            </button>
-                          );
-                        })}
-                        {p.audioStreams[0] && (
-                          <span
-                            className="chip audio"
-                            title={`${p.audioStreams[0].kbps} kbps · ~${p.audioStreams[0].size}`}
-                          >
-                            <Music size={12} /> 音频 {p.audioStreams[0].kbps} kbps
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                <div className="stream-chips">
+                  {qualityGroups.map((g) => {
+                    const active = quality === g.dfn;
+                    return (
+                      <button
+                        type="button"
+                        key={g.dfn}
+                        className={`chip chip-btn ${active ? "active" : ""}`}
+                        title={`点击选择 ${g.dfn}（${g.best.res} · ${g.best.fps} fps · ${g.best.kbps} kbps · ${g.sizeText}）${
+                          g.pageIndices.length > 1
+                            ? `；可用的分P：P${g.pageIndices.join(" / P")}`
+                            : ""
+                        }${g.all.length > 1 ? `；全部编码：${g.codecSummary}` : ""}${
+                          active ? "；再次点击恢复自动" : ""
+                        }`}
+                        onClick={() => setQuality(active ? "" : g.dfn)}
+                      >
+                        {g.dfn} · {g.best.codec} · {g.sizeText}
+                      </button>
+                    );
+                  })}
+                  {audioSummary && (
+                    <span className="chip audio" title={audioSummary.detail}>
+                      <Music size={12} /> 音频 {audioSummary.label}
+                    </span>
+                  )}
                 </div>
               )}
               {unparsedPages.length > 0 && (
